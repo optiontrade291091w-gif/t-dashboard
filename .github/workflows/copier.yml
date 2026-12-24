@@ -1,0 +1,29 @@
+# Trade copier core tests (sandbox only: simulated broker, no NinjaTrader, no accounts).
+# Standalone on purpose: it runs only when copier files change and never touches the
+# dashboard's ci/deploy/health workflows. No secrets, no deploy.
+name: copier
+
+on:
+  push:
+    paths:
+      - 'nt8/copier/**'
+      - '.github/workflows/copier.yml'
+  pull_request:
+    paths:
+      - 'nt8/copier/**'
+      - '.github/workflows/copier.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Run copier tests
+        run: dotnet run --project nt8/copier/tests/CopierTests.csproj -c Release

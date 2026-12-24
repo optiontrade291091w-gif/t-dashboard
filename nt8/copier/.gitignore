@@ -1,0 +1,3 @@
+# dotnet build output from tests/CopierTests.csproj
+tests/bin/
+tests/obj/
