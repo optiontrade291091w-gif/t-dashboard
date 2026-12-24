@@ -29,6 +29,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
     public class FollowerLink
     {
         public string GroupId, LeaderOrderId, Follower, FollowerOrderId, FollowerOco;
+        /// <summary>True when the leader order reduced the leader's position when first seen (exits, stops, targets).</summary>
+        public bool Reducing;
+        /// <summary>FollowerOrderId == null means "decided, nothing sent" (refused or shadow).</summary>
+        public bool Sent { get { return FollowerOrderId != null; } }
     }
 
     public class OrderMap
@@ -128,7 +132,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             b.Append(Header).Append('\n');
             b.Append("N|").Append(ocoCounter).Append('\n');
             foreach (var l in links)
-                b.Append("L|").Append(string.Join("|", new[] { l.GroupId, l.LeaderOrderId, l.Follower, l.FollowerOrderId, l.FollowerOco }.Select(Esc))).Append('\n');
+                b.Append("L|").Append(string.Join("|", new[] { l.GroupId, l.LeaderOrderId, l.Follower, l.FollowerOrderId, l.FollowerOco }.Select(Esc))).Append('|').Append(l.Reducing ? "R" : "O").Append('\n');
             foreach (var kv in ocos.OrderBy(k => k.Value, StringComparer.Ordinal))
                 b.Append("O|").Append(Esc(kv.Key)).Append('|').Append(Esc(kv.Value)).Append('\n');
             return b.ToString();
@@ -152,8 +156,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                         if (f.Length != 2 || !long.TryParse(f[1], out m.ocoCounter)) throw new FormatException("bad counter line");
                         break;
                     case "L":
-                        if (f.Length != 6) throw new FormatException("bad link line " + i);
-                        m.Add(new FollowerLink { GroupId = Unesc(f[1]), LeaderOrderId = Unesc(f[2]), Follower = Unesc(f[3]), FollowerOrderId = Unesc(f[4]), FollowerOco = Unesc(f[5]) });
+                        if (f.Length != 7 || (f[6] != "R" && f[6] != "O")) throw new FormatException("bad link line " + i);
+                        m.Add(new FollowerLink { GroupId = Unesc(f[1]), LeaderOrderId = Unesc(f[2]), Follower = Unesc(f[3]), FollowerOrderId = Unesc(f[4]), FollowerOco = Unesc(f[5]), Reducing = f[6] == "R" });
                         break;
                     case "O":
                         if (f.Length != 3) throw new FormatException("bad oco line " + i);
