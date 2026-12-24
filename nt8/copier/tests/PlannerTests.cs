@@ -136,6 +136,19 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
             map.Add(new FollowerLink { GroupId = "g1", LeaderOrderId = "L1", Follower = "B", FollowerOrderId = "B-1" });
             Assert.Equal("C", P(Cfg.G("g1", "A", "B", "C"), O("L1", Side.Buy, 1), map: map).Actions.Single().Follower);
         }
+        [Test] public void Cancel_SkipsRemovedFollower()
+        {
+            var map = new OrderMap();
+            map.Add(new FollowerLink { GroupId = "g1", LeaderOrderId = "L1", Follower = "B", FollowerOrderId = "B-1" });
+            Assert.Equal(0, P(Cfg.G("g1", "A", "C"), O("L1", Side.Buy, 1, OrdType.Limit, OrdState.Cancelled), map: map).Actions.Count);
+        }
+        [Test] public void FinishedOrder_NotCopiedLate()
+        {
+            var prev = O("L1", Side.Buy, 1, OrdType.Limit);
+            var cur = O("L1", Side.Buy, 1, OrdType.Limit, OrdState.Filled);
+            Assert.Equal(0, P(Cfg.G("g1", "A", "B"), cur, prev: prev).Actions.Count);
+            Assert.Equal(1, P(Cfg.G("g1", "A", "B"), cur).Actions.Count, "first sighting already filled (market) is copied");
+        }
         [Test] public void ProtectionSizer_Table()
         {
             Assert.Equal(2, ProtectionSizer.ReducingQty(2, 1, 5));

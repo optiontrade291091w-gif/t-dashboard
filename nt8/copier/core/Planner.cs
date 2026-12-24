@@ -58,7 +58,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
 
             if (leaderOrder.State == OrdState.Cancelled || leaderOrder.State == OrdState.Rejected)
             {
-                foreach (var l in existing.Where(x => x.Sent))
+                // Followers removed from the group keep their orders (spec §5).
+                foreach (var l in existing.Where(x => x.Sent && Member(g, x.Follower) != null))
                     plan.Actions.Add(new FollowerAction { Kind = ActionKind.Cancel, Follower = l.Follower, GroupId = g.Id, LeaderOrderId = leaderOrder.Id, FollowerOrderId = l.FollowerOrderId, Reducing = l.Reducing });
                 return plan;
             }
@@ -84,7 +85,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                 }
             }
 
-            // First sighting for each active follower.
+            // First sighting for each active follower. An order that already finished
+            // before a follower became active is never copied late.
+            if (previous != null && !leaderOrder.IsWorking) return plan;
             int ownPos = ledger.Own(leaderOrder.Account, leaderOrder.Instrument);
             int signed = leaderOrder.Side == Side.Buy ? leaderOrder.Qty : -leaderOrder.Qty;
             bool reducing = ownPos != 0 && Math.Sign(signed) != Math.Sign(ownPos) && Math.Abs(signed) <= Math.Abs(ownPos);
