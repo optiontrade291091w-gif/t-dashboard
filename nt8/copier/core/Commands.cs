@@ -114,6 +114,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
 
         bool AllFlat(string account)
         {
+            // Ask the broker for every position, not just instruments the copier has seen.
+            if (broker.Instruments(account).Any(i => broker.Position(account, i) != 0)) return false;
             foreach (var i in instrumentsSeen) if (broker.Position(account, i) != 0) return false;
             return !broker.Orders(account).Any(o => o.IsWorking);
         }

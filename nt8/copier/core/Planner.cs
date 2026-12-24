@@ -80,18 +80,18 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                     int q = l.Reducing
                         ? ProtectionSizer.ReducingQty(remaining, m.Multiplier, ledger.Copied(l.Follower, g.Id, leaderOrder.Instrument))
                         : remaining * m.Multiplier;
-                    if (!l.Reducing && q > m.MaxQty)
+                    // An entry resized up is judged on the position it could leave, like a new one.
+                    int held = Math.Abs(ledger.Copied(l.Follower, g.Id, leaderOrder.Instrument) + (leaderOrder.Side == Side.Buy ? q : -q));
+                    if (!l.Reducing && (q > m.MaxQty || held > m.MaxQty))
                     {
-                        plan.Refusals.Add(new Refusal { Follower = l.Follower, GroupId = g.Id, LeaderOrderId = leaderOrder.Id, Reason = OverMaxQty + " (" + q + " > " + m.MaxQty + ")", Alert = true });
+                        plan.Refusals.Add(new Refusal { Follower = l.Follower, GroupId = g.Id, LeaderOrderId = leaderOrder.Id, Reason = OverMaxQty + " (" + Math.Max(q, held) + " > " + m.MaxQty + ")", Alert = true });
                         continue;
                     }
                     plan.Actions.Add(new FollowerAction { Kind = ActionKind.Change, Follower = l.Follower, GroupId = g.Id, LeaderOrderId = leaderOrder.Id, FollowerOrderId = l.FollowerOrderId, NewQty = q, NewLimit = leaderOrder.LimitPrice, NewStop = leaderOrder.StopPrice, Reducing = l.Reducing });
                 }
             }
 
-            // First sighting for each active follower. An order that already finished
-            // before a follower became active is never copied late.
-            // Only a working order is copied. A finished order seen for the first time is history
+            // First sighting for each active follower. Only a working order is copied. A finished order seen for the first time is history
             // (NT8 replays old orders on startup) and is never copied late.
             if (!leaderOrder.IsWorking) return plan;
             int ownPos = ledger.Own(leaderOrder.Account, leaderOrder.Instrument);

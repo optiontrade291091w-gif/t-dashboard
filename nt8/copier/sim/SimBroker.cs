@@ -167,9 +167,25 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
             o.State = OrdState.Cancelled; RaiseUpdate(o);
         }
 
+        /// <summary>Simulates an NT8 restart: finished orders from the old session are gone; positions and working orders stay.</summary>
+        public void ForgetHistory()
+        {
+            foreach (var o in orders.Where(x => !x.IsWorking).ToList()) { orders.Remove(o); byId.Remove(o.Id); Of(o.Account).Remove(o); }
+        }
+
+        public IEnumerable<string> Instruments(string account)
+        {
+            string prefix = (account ?? "").ToUpperInvariant() + "\u0001";
+            return positions.Where(p => p.Value != 0 && p.Key.StartsWith(prefix, StringComparison.Ordinal)).Select(p => p.Key.Substring(prefix.Length)).ToList();
+        }
+
+        /// <summary>Test control: Flatten cancels orders but silently fails to close positions.</summary>
+        public bool FlattenBroken;
+
         public void Flatten(string account)
         {
             foreach (var o in Of(account).Where(x => x.IsWorking).ToList()) { o.State = OrdState.Cancelled; RaiseUpdate(o); }
+            if (FlattenBroken) return;
             foreach (var kv in positions.Where(p => p.Value != 0 && p.Key.StartsWith(account.ToUpperInvariant() + "\u0001", StringComparison.Ordinal)).ToList())
             {
                 string instr = kv.Key.Substring(kv.Key.IndexOf('\u0001') + 1);

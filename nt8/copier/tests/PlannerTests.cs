@@ -142,6 +142,17 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
             map.Add(new FollowerLink { GroupId = "g1", LeaderOrderId = "L1", Follower = "B", FollowerOrderId = "B-1" });
             Assert.Equal(0, P(Cfg.G("g1", "A", "C"), O("L1", Side.Buy, 1, OrdType.Limit, OrdState.Cancelled), map: map).Actions.Count);
         }
+        [Test] public void Change_QtyUp_WouldPassMaxQtyWithHeldPosition_Refused()
+        {
+            var g = Cfg.G("g1", "A", "B"); g.Followers[0].Multiplier = 2;
+            var w = new World("A", "B").Config(g).ArmAll();
+            w.Buy("A", 3);                                            // B holds 6
+            string lid = w.Manual("A", Side.Buy, 1, OrdType.Limit, lim: 97); // B: working buy 2 → worst 8, fine
+            w.Broker.Change(lid, 3, 97, 0);                           // B would go to 6 → worst 12
+            var bo = w.Broker.Orders("B").Single(o => o.IsWorking);
+            Assert.Equal(2, bo.Qty, "change refused: held 6 + 6 > max 10");
+            Assert.Equal(1, w.Alerts.Alerts.Count(x => x.Kind == AlertKind.Refused));
+        }
         [Test] public void FinishedOrder_NotCopiedLate()
         {
             var prev = O("L1", Side.Buy, 1, OrdType.Limit);

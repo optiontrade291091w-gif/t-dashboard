@@ -44,12 +44,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             // Startup snapshot: know every order that already exists (working stops included) without
             // treating any of it as new. Replayed events for these then arrive with a "previous".
             foreach (var acct in broker.Accounts.ToList())
+            {
+                foreach (var i in broker.Instruments(acct)) instrumentsSeen.Add(i); // positions held from before
                 foreach (var o in broker.Orders(acct))
                 {
                     orderCache[o.Id] = o.Clone();
                     if (o.IsWorking) workingOrders[o.Id] = orderCache[o.Id];
                     instrumentsSeen.Add(o.Instrument);
                 }
+            }
         }
 
         // ---------------- config & arming ----------------

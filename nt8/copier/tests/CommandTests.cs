@@ -125,6 +125,20 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
             Assert.Equal(0, w.Working("B"), "the leader's cancel still reaches followers");
             Assert.Equal(0, w.Working("C"));
         }
+        [Test] public void Flatten_PositionOpenedWhileCopierOff_StillOpen_NotFlat()
+        {
+            var w = W();
+            w.Engine.Detach();                            // copier not running…
+            w.Manual("B", Side.Buy, 1, instr: "CL");      // …while B opens CL
+            w.Broker.ForgetHistory();                     // NT8 restart: old orders gone, positions stay
+            w.Restart();
+            w.Engine.ApplyConfig(Cfg.C(Cfg.G("g1", "A", "B", "C", "PAAPEX1")));
+            w.Broker.FlattenBroken = true;                // flatten silently does nothing
+            w.Engine.Execute(Cmd(w, CommandKind.Flatten, "B"));
+            w.Tick(5000);
+            Assert.Equal(1, w.Pos("B", "CL"));
+            Assert.Equal(FlattenStatus.NotFlat, w.Engine.FlattenState("B"), "must not claim flat while CL is open");
+        }
         [Test] public void Flatten_MidFill_EndsFlat()
         {
             var w = W(); w.Broker.AutoFillMarket = false;

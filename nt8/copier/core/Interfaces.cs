@@ -21,6 +21,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         void Flatten(string account);
         int Position(string account, string instrument);
         IEnumerable<OrderInfo> Orders(string account);
+        /// <summary>Instruments in which this account has a non-zero position (NT8: Account.Positions).</summary>
+        IEnumerable<string> Instruments(string account);
         event Action<OrderInfo> OrderUpdated;
         event Action<Execution> Executed;
         event Action<string, bool> ConnectionChanged;
