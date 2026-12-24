@@ -115,8 +115,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
         {
             var w = W3();
             w.Buy("A");
-            w.Engine.DisarmGroup("g1");          // disarmed: B and C stop following the exit
-            w.Engine.ArmGroup("g1");             // re-armed mid-trade → pending join
+            w.Engine.DisarmGroup("g1");          // disarmed mid-trade: B and C will miss the exit
             w.Sell("A");
             w.Tick(10000);
             Assert.Equal(2, w.Alerts.Alerts.Count(a => a.Kind == AlertKind.LeftOpen && a.Urgent));

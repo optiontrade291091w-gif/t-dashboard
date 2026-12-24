@@ -77,7 +77,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             string k = AK(g.Id, follower);
             if (armed.Contains(k)) return null; // already armed: unchanged
             armed.Add(k);
-            if (ledger.OwnInstruments(g.Leader).Any()) pendingJoin.Add(k); // leader mid-trade: join from the next trade
+            // Leader mid-trade: a follower already in line takes part; a flat one joins from the next trade.
+            var m = CopyPlanner.Member(g, follower);
+            if (ledger.OwnInstruments(g.Leader).Any(i => ledger.Copied(follower, g.Id, i) != ledger.Own(g.Leader, i) * (m == null ? 1 : m.Multiplier)))
+                pendingJoin.Add(k);
             Note("armed", follower, "group " + g.Id + (pendingJoin.Contains(k) ? " (joins next trade)" : ""));
             return null;
         }
@@ -141,6 +144,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         {
             string group = GroupOfOrder(e.OrderId);
             ledger.ApplyFill(e, group);
+            SaveState();
             if (group != null) OnFollowerFill(e, group);
             else OnOwnFill(e);
         }
@@ -241,7 +245,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             try
             {
                 data = store.Load();
-                map = OrderMap.Deserialize(data);
+                ParseState(data);
             }
             catch (FormatException ex)
             {
@@ -255,7 +259,30 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         void SaveState()
         {
             if (stateUnreadable) return; // never overwrite evidence of a corrupt file
-            store.Save(map.Serialize());
+            store.Save(StateHeader + "\n" + ledger.Serialize() + MapMarker + "\n" + map.Serialize());
+        }
+
+        const string StateHeader = "TCSTATE1", MapMarker = "MAP";
+
+        /// <summary>Empty = fresh start. Anything unreadable throws FormatException.</summary>
+        void ParseState(string data)
+        {
+            map = new OrderMap(); ledger = new PositionLedger();
+            if (string.IsNullOrEmpty(data)) return;
+            if (!data.StartsWith(StateHeader + "\n", StringComparison.Ordinal)) throw new FormatException("copier state has no " + StateHeader + " header");
+            int mi = data.IndexOf("\n" + MapMarker + "\n", StringComparison.Ordinal);
+            if (mi < 0) throw new FormatException("copier state has no map section");
+            string ledgerPart = data.Substring(StateHeader.Length + 1, mi - StateHeader.Length);
+            foreach (var line in ledgerPart.Split('\n')) if (line.Length > 0) ledger.LoadLine(line);
+            map = OrderMap.Deserialize(data.Substring(mi + MapMarker.Length + 2));
+        }
+
+        /// <summary>Stop listening to the broker (shutdown, or replacing the engine).</summary>
+        public void Detach()
+        {
+            broker.OrderUpdated -= OnOrderUpdated;
+            broker.Executed -= OnExecuted;
+            broker.ConnectionChanged -= OnConnectionChanged;
         }
 
         // ---------------- log & alerts ----------------

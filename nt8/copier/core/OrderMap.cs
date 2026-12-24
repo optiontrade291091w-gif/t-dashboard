@@ -91,7 +91,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         // ---- persistence: "TCMAP1" header, then N|counter, L|link fields, O|oco entries ----
         const string Header = "TCMAP1";
 
-        static string Esc(string s)
+        internal static string Esc(string s)
         {
             if (s == null) return "\\0";
             var b = new StringBuilder();
@@ -106,7 +106,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             return b.ToString();
         }
 
-        static string Unesc(string s)
+        internal static string Unesc(string s)
         {
             if (s == "\\0") return null;
             var b = new StringBuilder();

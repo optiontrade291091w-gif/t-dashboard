@@ -47,5 +47,32 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         {
             return copied.Where(kv => kv.Value != 0).Select(kv => { var p = kv.Key.Split('\u0001'); return Tuple.Create(p[0], p[1], p[2], kv.Value); }).ToList();
         }
+
+        /// <summary>Forget everything about one account/instrument. Used only when the broker says it is flat.</summary>
+        public void ResetAccountInstrument(string account, string instrument)
+        {
+            string a = (account ?? "").ToUpperInvariant();
+            own.Remove(K(account, instrument));
+            foreach (var k in copied.Keys.Where(k => { var p = k.Split('\u0001'); return p.Length == 3 && p[0] == a && p[2] == instrument; }).ToList()) copied.Remove(k);
+        }
+
+        public string Serialize()
+        {
+            var b = new System.Text.StringBuilder();
+            foreach (var kv in own.Where(x => x.Value != 0).OrderBy(x => x.Key, StringComparer.Ordinal))
+            { var p = kv.Key.Split('\u0001'); b.Append("o|").Append(OrderMap.Esc(p[0])).Append('|').Append(OrderMap.Esc(p[1])).Append('|').Append(kv.Value).Append('\n'); }
+            foreach (var kv in copied.Where(x => x.Value != 0).OrderBy(x => x.Key, StringComparer.Ordinal))
+            { var p = kv.Key.Split('\u0001'); b.Append("c|").Append(OrderMap.Esc(p[0])).Append('|').Append(OrderMap.Esc(p[1])).Append('|').Append(OrderMap.Esc(p[2])).Append('|').Append(kv.Value).Append('\n'); }
+            return b.ToString();
+        }
+
+        public void LoadLine(string line)
+        {
+            var f = line.Split('|');
+            int q;
+            if (f[0] == "o" && f.Length == 4 && int.TryParse(f[3], out q)) own[K(OrderMap.Unesc(f[1]), OrderMap.Unesc(f[2]))] = q;
+            else if (f[0] == "c" && f.Length == 5 && int.TryParse(f[4], out q)) copied[K(OrderMap.Unesc(f[1]), OrderMap.Unesc(f[2]), OrderMap.Unesc(f[3]))] = q;
+            else throw new FormatException("bad ledger line");
+        }
     }
 }
