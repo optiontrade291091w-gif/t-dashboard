@@ -111,6 +111,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         partial void OnOwnFillHook(Execution e)
         {
             instrumentsSeen.Add(e.Instrument);
+            if (broker.Position(e.Account, e.Instrument) == 0 && Config.Groups.Any(x => x.Enabled && CopyPlanner.Member(x, e.Account) != null))
+                CancelGhosts(e.Account, e.Instrument);
             foreach (var g in LedBy(e.Account))
             {
                 Touch(g.Id, e.Instrument);
@@ -139,19 +141,21 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             var g = Group(group);
             if (g == null) return;
             if (ledger.Copied(e.Account, group, e.Instrument) != 0) Participants(group, e.Instrument).Add(e.Account);
+            CapToMaxQty(g, e.Account, e.Instrument);
+            TrimExits(g, e.Account, e.Instrument);
             if (broker.Position(e.Account, e.Instrument) == 0) { CancelGhosts(e.Account, e.Instrument); return; }
             if (g.Mode == Mode.Live) SyncProtection(g, e.Account, e.Instrument);
         }
 
         /// <summary>After a follower fill: every working leader exit/stop/target gets a follower copy sized to what the follower holds.</summary>
-        void SyncProtection(GroupConfig g, string follower, string instrument)
+        void SyncProtection(GroupConfig g, string follower, string instrument, bool replaceDead = false)
         {
             var m = CopyPlanner.Member(g, follower);
             if (m == null || !IsArmed(g.Id, follower)) return;
             int own = ledger.Own(g.Leader, instrument);
             if (own == 0) return;
             int copied = ledger.Copied(follower, g.Id, instrument);
-            var leaderExits = orderCache.Values.Where(o => Acct.Same(o.Account, g.Leader) && o.Instrument == instrument && o.IsWorking
+            var leaderExits = workingOrders.Values.Where(o => Acct.Same(o.Account, g.Leader) && o.Instrument == instrument && o.IsWorking
                 && !ChainGuard.IsCopierName(o.Name) && (o.Side == Side.Buy ? 1 : -1) != Math.Sign(own)).ToList();
             bool changed = false;
             foreach (var lo in leaderExits)
@@ -162,13 +166,20 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                 if (link != null && link.Sent)
                 {
                     OrderInfo fo;
-                    if (orderCache.TryGetValue(link.FollowerOrderId, out fo) && fo.IsWorking && fo.Qty - fo.Filled != want && want > 0)
+                    bool known = orderCache.TryGetValue(link.FollowerOrderId, out fo);
+                    if (known && fo.IsWorking && fo.Qty - fo.Filled != want && want > 0)
                     {
                         broker.Change(fo.Id, fo.Filled + want, fo.LimitPrice, fo.StopPrice);
                         Note("resize", follower, fo.Id + " -> " + want);
                     }
-                    continue;
+                    // On (re-)arm, an exit that was cancelled is placed again; a filled one never is.
+                    bool dead = known && (fo.State == OrdState.Cancelled || fo.State == OrdState.Rejected);
+                    if (!(replaceDead && dead)) continue;
                 }
+                // same rule as every copied exit: never more than the follower really holds in that direction
+                int actual = broker.Position(follower, instrument);
+                int holding = (lo.Side == Side.Sell) == (actual > 0) ? Math.Abs(actual) : 0;
+                want = Math.Min(want, holding);
                 if (want <= 0) continue;
                 var req = new OrderRequest
                 {
@@ -187,15 +198,73 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             if (changed) SaveState();
         }
 
+        /// <summary>Hard limit: what a follower holds from a group plus what its working copied entries could
+        /// still add never exceeds max qty (an OCO leg can part-fill before its sibling fills in full).</summary>
+        void CapToMaxQty(GroupConfig g, string follower, string instrument)
+        {
+            var m = CopyPlanner.Member(g, follower);
+            if (m == null) return;
+            int copied = ledger.Copied(follower, g.Id, instrument);
+            string tag = ChainGuard.Tag(g.Id, "");
+            foreach (var o in workingOrders.Values.Where(x => Acct.Same(x.Account, follower) && x.Instrument == instrument
+                         && x.Name != null && x.Name.StartsWith(tag, StringComparison.Ordinal)).ToList())
+            {
+                var l = map.ByFollowerOrder(o.Id);
+                if (l == null || l.Reducing || inFlight.Contains(l)) continue;
+                int dir = o.Side == Side.Buy ? 1 : -1;
+                int rest = o.Qty - o.Filled;
+                int room = Math.Max(0, m.MaxQty - Math.Max(0, copied * dir)); // how much more this side may add
+                // OCO siblings are alternatives, not additions: each leg is judged on its own.
+                if (rest <= room) continue;
+                if (room == 0) { broker.Cancel(o.Id); Note("cap", follower, o.Id + " cancelled: would exceed max qty " + m.MaxQty); }
+                else { broker.Change(o.Id, o.Filled + room, o.LimitPrice, o.StopPrice); Note("cap", follower, o.Id + " -> " + room + " left (max qty " + m.MaxQty + ")"); }
+            }
+        }
+
+        /// <summary>A follower's copied exits never close more than it holds from that group: an exit that would
+        /// open a position is cancelled, a too-big one is shrunk (stacked, non-OCO exits).</summary>
+        void TrimExits(GroupConfig g, string follower, string instrument)
+        {
+            int copied = ledger.Copied(follower, g.Id, instrument);
+            string tag = ChainGuard.Tag(g.Id, "");
+            foreach (var o in workingOrders.Values.Where(x => Acct.Same(x.Account, follower) && x.Instrument == instrument
+                         && x.Name != null && x.Name.StartsWith(tag, StringComparison.Ordinal)).ToList())
+            {
+                var l = map.ByFollowerOrder(o.Id);
+                if (l == null || !l.Reducing || inFlight.Contains(l)) continue;
+                bool closesHolding = copied != 0 && (o.Side == Side.Sell) == (copied > 0);
+                int rest = o.Qty - o.Filled;
+                if (!closesHolding) { broker.Cancel(o.Id); Note("trim", follower, o.Id + " cancelled: nothing left to close"); }
+                else if (rest > Math.Abs(copied)) { broker.Change(o.Id, o.Filled + Math.Abs(copied), o.LimitPrice, o.StopPrice); Note("trim", follower, o.Id + " -> " + Math.Abs(copied)); }
+            }
+        }
+
         /// <summary>A flat follower must not keep copier exits/stops working: one could open a new position (spec §8 row 6).</summary>
         void CancelGhosts(string follower, string instrument)
         {
-            foreach (var o in orderCache.Values.Where(x => Acct.Same(x.Account, follower) && x.Instrument == instrument && x.IsWorking).ToList())
+            foreach (var o in workingOrders.Values.Where(x => Acct.Same(x.Account, follower) && x.Instrument == instrument && x.IsWorking).ToList())
             {
                 var l = map.ByFollowerOrder(o.Id);
                 if (l == null || !l.Reducing || inFlight.Contains(l)) continue;
                 broker.Cancel(o.Id);
                 Note("cancel-ghost", follower, o.Id);
+            }
+        }
+
+        readonly HashSet<string> orphanNoted = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>A copied order whose leader order was cancelled or rejected must not stay working
+        /// (the cancel can miss a follower that was offline at the time).</summary>
+        void SweepOrphans()
+        {
+            foreach (var o in workingOrders.Values.ToList())
+            {
+                string gid, lid; OrderInfo lo;
+                if (!ChainGuard.TryParse(o.Name, out gid, out lid) || !orderCache.TryGetValue(lid, out lo)) continue;
+                if (lo.State != OrdState.Cancelled && lo.State != OrdState.Rejected) continue;
+                if (!broker.IsConnected(o.Account)) continue;
+                broker.Cancel(o.Id);
+                if (orphanNoted.Add(o.Id)) Note("cancel-orphan", o.Account, o.Id + " (leader order " + lid + " was " + lo.State + ")");
             }
         }
 
@@ -209,11 +278,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             {
                 retries.Remove(r);
                 if (!IsArmed(r.Link.GroupId, r.Link.Follower) && CopyPlanner.Member(Group(r.Link.GroupId) ?? new GroupConfig(), r.Link.Follower) == null) continue;
+                if (broker.Position(r.Link.Follower, r.Instrument) == 0 || ledger.Copied(r.Link.Follower, r.Link.GroupId, r.Instrument) == 0)
+                { Note("stop-retry-dropped", r.Link.Follower, "already flat"); continue; }
                 string id = broker.Submit(r.Request);
                 map.SetFollowerOrder(r.Link, id);
                 Note("stop-retry", r.Link.Follower, id);
                 SaveState();
             }
+
+            SweepOrphans();
 
             foreach (var g in LiveGroups)
             {
@@ -238,10 +311,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             int own = ledger.Own(g.Leader, i);
             foreach (var m in g.Followers.Where(f => f.Enabled && IsActive(g, f.Account)))
             {
-                if (refusedThisTrade.Contains(GFI(g.Id, m.Account, i))) continue;
                 int expected = own * m.Multiplier, copied = ledger.Copied(m.Account, g.Id, i);
                 if (copied == expected) continue;
-                if (own != 0 && Math.Abs(expected) > m.MaxQty) continue; // refused by size, already told
+                // Under-sized because an add was refused (already told): fine. Anything else is a mismatch.
+                bool underSized = Math.Sign(copied) == Math.Sign(expected) && Math.Abs(copied) < Math.Abs(expected);
+                if (underSized && (refusedThisTrade.Contains(GFI(g.Id, m.Account, i)) || Math.Abs(expected) > m.MaxQty)) continue;
                 DisarmFollower(g.Id, m.Account, "position mismatch");
                 RaiseOnce(AlertKind.Mismatch, true, "mismatch|" + GFI(g.Id, m.Account, i) + "|" + (++mismatchSeq), m.Account,
                     m.Account + " holds " + copied + " " + i + " from " + g.Leader + " but should hold " + expected + ". Copying to it is off.");
@@ -252,14 +326,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         {
             int own = ledger.Own(g.Leader, i);
             if (own == 0 || !Quiet(g.Id, i, CopierTimings.ReconcileSettleMs)) return;
-            bool leaderHasStop = orderCache.Values.Any(o => Acct.Same(o.Account, g.Leader) && o.Instrument == i && o.IsWorking && o.IsStop
+            bool leaderHasStop = workingOrders.Values.Any(o => Acct.Same(o.Account, g.Leader) && o.Instrument == i && o.IsWorking && o.IsStop
                 && !ChainGuard.IsCopierName(o.Name) && (o.Side == Side.Buy ? 1 : -1) != Math.Sign(own));
             if (!leaderHasStop) return;
             foreach (var m in g.Followers.Where(f => f.Enabled && IsArmed(g.Id, f.Account)))
             {
                 if (ledger.Copied(m.Account, g.Id, i) == 0 || broker.Position(m.Account, i) == 0) continue;
                 string tag = ChainGuard.Prefix + g.Id + "|";
-                bool hasStop = orderCache.Values.Any(o => Acct.Same(o.Account, m.Account) && o.Instrument == i && o.IsWorking && o.IsStop && o.Name != null && o.Name.StartsWith(tag, StringComparison.Ordinal));
+                bool hasStop = workingOrders.Values.Any(o => Acct.Same(o.Account, m.Account) && o.Instrument == i && o.IsWorking && o.IsStop && o.Name != null && o.Name.StartsWith(tag, StringComparison.Ordinal));
                 if (hasStop) continue;
                 RaiseOnce(AlertKind.NoStop, true, "nostop|" + GFI(g.Id, m.Account, i) + "|" + Trade(g.Id, i), m.Account,
                     m.Account + " is in a trade with NO STOP while " + g.Leader + " has one. Open the Copier tab to flatten.");

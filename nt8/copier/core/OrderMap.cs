@@ -38,6 +38,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
     public class OrderMap
     {
         readonly List<FollowerLink> links = new List<FollowerLink>();
+        readonly Dictionary<string, List<FollowerLink>> byLeader = new Dictionary<string, List<FollowerLink>>(StringComparer.Ordinal);
         readonly Dictionary<string, FollowerLink> byFollowerOrder = new Dictionary<string, FollowerLink>(StringComparer.Ordinal);
         readonly Dictionary<string, string> ocos = new Dictionary<string, string>(StringComparer.Ordinal);
         long ocoCounter;
@@ -46,11 +47,16 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         public IEnumerable<FollowerLink> All { get { return links; } }
 
         static string Key(params string[] parts) { return string.Join("\u0001", parts.Select(p => (p ?? "").ToUpperInvariant())); }
+        static string LeaderKey(string groupId, string leaderOrderId) { return (groupId ?? "") + "\u0001" + (leaderOrderId ?? ""); }
         static string OcoKey(string follower, string groupId, string leaderOco) { return Key(follower) + "\u0002" + (groupId ?? "") + "\u0002" + leaderOco; }
 
         public void Add(FollowerLink l)
         {
             links.Add(l);
+            List<FollowerLink> bl;
+            string lk = LeaderKey(l.GroupId, l.LeaderOrderId);
+            if (!byLeader.TryGetValue(lk, out bl)) { bl = new List<FollowerLink>(); byLeader[lk] = bl; }
+            bl.Add(l);
             if (l.FollowerOrderId != null) byFollowerOrder[l.FollowerOrderId] = l;
         }
 
@@ -63,7 +69,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
 
         public IList<FollowerLink> ByLeader(string groupId, string leaderOrderId)
         {
-            return links.Where(l => l.GroupId == groupId && l.LeaderOrderId == leaderOrderId).ToList();
+            List<FollowerLink> bl;
+            return byLeader.TryGetValue(LeaderKey(groupId, leaderOrderId), out bl) ? bl.ToList() : new List<FollowerLink>();
         }
 
         public FollowerLink ByFollowerOrder(string followerOrderId)
@@ -76,7 +83,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
 
         public bool Seen(string groupId, string leaderOrderId, string follower)
         {
-            return links.Any(l => l.GroupId == groupId && l.LeaderOrderId == leaderOrderId && Acct.Same(l.Follower, follower));
+            List<FollowerLink> bl;
+            return byLeader.TryGetValue(LeaderKey(groupId, leaderOrderId), out bl) && bl.Any(l => Acct.Same(l.Follower, follower));
         }
 
         /// <summary>Same value for the same (follower, group, leader OCO); never the leader's own id.</summary>

@@ -74,6 +74,17 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
             w.Broker.SetPrice("ES", 94);
             Assert.Equal(0, w.Pos("A")); Assert.Equal(0, w.Pos("B"));
         }
+        [Test] public void StopRetry_FollowerAlreadyFlat_DroppedNoAlert()
+        {
+            var w = new World("A", "B").Config(Cfg.G("g1", "A", "B")).ArmAll();
+            w.Buy("A");
+            w.Broker.RejectNext("B", "busy");
+            w.Manual("A", Side.Sell, 1, OrdType.StopMarket, stp: 95);   // B's stop rejected, retry scheduled
+            w.Sell("B");                                               // trader closes B by hand first
+            w.Broker.RejectNext("B", "busy");
+            w.Tick(600);
+            Assert.Equal(0, w.Alerts.Alerts.Count(x => x.Kind == AlertKind.NoStop), "B is flat: no stop needed, no alarm");
+        }
         [Test] public void LateFollowerFill_GetsStopPlaced()
         {
             var w = W3();

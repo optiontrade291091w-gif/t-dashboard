@@ -115,6 +115,16 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
             Assert.Equal(0, w.Pos("A"));
             Assert.Equal(1, w.Pos("B"), "flattening one account never closes others"); Assert.Equal(1, w.Pos("C"));
         }
+        [Test] public void Flatten_Leader_CancelsFollowerCopiesOfItsOrders()
+        {
+            var w = W();
+            w.Manual("A", Side.Buy, 1, OrdType.Limit, lim: 97);       // resting entry, copied to followers
+            Assert.Equal(1, w.Working("B"));
+            w.Engine.Execute(Cmd(w, CommandKind.Flatten, "A"));
+            Assert.Equal(0, w.Working("A"));
+            Assert.Equal(0, w.Working("B"), "the leader's cancel still reaches followers");
+            Assert.Equal(0, w.Working("C"));
+        }
         [Test] public void Flatten_MidFill_EndsFlat()
         {
             var w = W(); w.Broker.AutoFillMarket = false;

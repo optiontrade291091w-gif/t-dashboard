@@ -30,6 +30,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
         public int Pos(string acct, string instr = "ES") { return Broker.Position(acct, instr); }
         public int Working(string acct) { return Broker.Orders(acct).Count(o => o.IsWorking); }
         public void Tick(long ms) { Clock.Advance(ms); Engine.Tick(); }
-        public World Restart() { Engine.Detach(); Engine = new CopierEngine(Broker, Clock, Alerts, Store); return this; }
+        /// <summary>Alerts raised before the current engine started (its log does not cover them).</summary>
+        public int AlertsBeforeEngine;
+        public World Restart() { Engine.Detach(); AlertsBeforeEngine = Alerts.Alerts.Count; Engine = new CopierEngine(Broker, Clock, Alerts, Store); return this; }
     }
 }

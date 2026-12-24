@@ -49,7 +49,11 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
 
         /// <param name="previous">The last version of this leader order the engine saw, or null if it is new.</param>
         /// <param name="followerActive">Armed, connected, not pending-join.</param>
-        public Plan OnLeaderOrder(GroupConfig g, OrderInfo leaderOrder, OrderInfo previous, PositionLedger ledger, OrderMap map, Func<string, bool> followerActive)
+        /// <param name="pendingOpening">Optional: (follower, instrument, leader OCO) → {buy qty, sell qty (negative)} the
+        /// follower's working copied entries in this group could still add, OCO alternatives counted once, this order's
+        /// own OCO group excluded. Either side may fill, so the worst case is checked.</param>
+        public Plan OnLeaderOrder(GroupConfig g, OrderInfo leaderOrder, OrderInfo previous, PositionLedger ledger, OrderMap map, Func<string, bool> followerActive,
+            Func<string, string, string, int[]> pendingOpening = null)
         {
             var plan = new Plan();
             if (leaderOrder == null || ChainGuard.IsCopierName(leaderOrder.Name)) return plan; // never copy a copy
@@ -87,7 +91,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
 
             // First sighting for each active follower. An order that already finished
             // before a follower became active is never copied late.
-            if (previous != null && !leaderOrder.IsWorking) return plan;
+            // Only a working order is copied. A finished order seen for the first time is history
+            // (NT8 replays old orders on startup) and is never copied late.
+            if (!leaderOrder.IsWorking) return plan;
             int ownPos = ledger.Own(leaderOrder.Account, leaderOrder.Instrument);
             int signed = leaderOrder.Side == Side.Buy ? leaderOrder.Qty : -leaderOrder.Qty;
             bool reducing = ownPos != 0 && Math.Sign(signed) != Math.Sign(ownPos) && Math.Abs(signed) <= Math.Abs(ownPos);
@@ -110,9 +116,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                 else
                 {
                     int opening = flip ? (Math.Abs(signed) - Math.Abs(ownPos)) * m.Multiplier : leaderOrder.Qty * m.Multiplier;
-                    if (opening > m.MaxQty)
+                    // Judge the position it would leave, not the order alone: scaling in adds to what is held.
+                    int dir = leaderOrder.Side == Side.Buy ? 1 : -1;
+                    var pending = pendingOpening == null ? new[] { 0, 0 } : pendingOpening(m.Account, leaderOrder.Instrument, leaderOrder.Oco);
+                    int start = flip ? 0 : copied, after = start + dir * opening;
+                    int resulting = Math.Max(Math.Abs(after), Math.Max(Math.Abs(after + pending[0]), Math.Abs(after + pending[1])));
+                    if (opening > m.MaxQty || resulting > m.MaxQty)
                     {
-                        plan.Refusals.Add(new Refusal { Follower = m.Account, GroupId = g.Id, LeaderOrderId = leaderOrder.Id, Reason = OverMaxQty + " (" + opening + " > " + m.MaxQty + ")", Alert = true });
+                        plan.Refusals.Add(new Refusal { Follower = m.Account, GroupId = g.Id, LeaderOrderId = leaderOrder.Id, Reason = OverMaxQty + " (" + Math.Max(opening, resulting) + " > " + m.MaxQty + ")", Alert = true });
                         continue;
                     }
                     // A flip closes what this follower holds from the group, then opens the new part.

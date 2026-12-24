@@ -122,6 +122,105 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
             w.Sell("A");
             Assert.Equal(0, w.Pos("B")); Assert.Equal(0, w.Pos("D"));
         }
+        [Test] public void OcoStraddle_PartialThenOtherLeg_NeverOverMaxQty()
+        {
+            var g = Cfg.G("g1", "A", "B"); g.Followers[0].Multiplier = 2;
+            var w = new World("A", "B").Config(g).ArmAll();
+            w.Manual("A", Side.Buy, 5, OrdType.Limit, lim: 95, oco: "ST");        // straddle entry: two opening legs
+            w.Manual("A", Side.Buy, 5, OrdType.StopMarket, stp: 105, oco: "ST");
+            var bLimit = w.Broker.Orders("B").Single(o => o.IsWorking && o.Type == OrdType.Limit);
+            w.Broker.PartialFill(bLimit.Id, 1);                                  // B's limit leg fills 1 first
+            w.Broker.SetPrice("ES", 105);                                         // then the stop legs fill
+            Assert.True(w.Pos("B") <= 10, "B holds " + w.Pos("B") + ", max is 10");
+        }
+        [Test] public void ScaleIn_WouldPassMaxQty_AddRefusedAndAlerted()
+        {
+            var g = Cfg.G("g1", "A", "B"); g.Followers[0].Multiplier = 2;
+            var w = new World("A", "B").Config(g).ArmAll();
+            w.Buy("A", 3); Assert.Equal(6, w.Pos("B"));
+            w.Buy("A", 3);                                    // 6 more would make 12 > max 10
+            Assert.Equal(6, w.Pos("B"), "the add is refused, not trimmed");
+            var a = w.Alerts.Alerts.Single(x => x.Kind == AlertKind.Refused);
+            Assert.Contains("max qty", a.Message);
+            w.Tick(15000);
+            Assert.Equal(0, w.Alerts.Alerts.Count(x => x.Kind == AlertKind.Mismatch), "already told: no second alert");
+        }
+        [Test] public void StackedExits_FollowerNeverFlipsPastFlat()
+        {
+            var w = new World("A", "B").Config(Cfg.G("g1", "A", "B")).ArmAll();
+            w.Sell("A", 2);                                        // B copied -2
+            w.Manual("A", Side.Buy, 2, OrdType.Limit, lim: 97);    // three separate exits, not OCO (trader error)
+            w.Manual("A", Side.Buy, 2, OrdType.Limit, lim: 97);
+            w.Manual("A", Side.Buy, 2, OrdType.Limit, lim: 97);
+            w.Broker.SetPrice("ES", 97);
+            Assert.Equal(4, w.Pos("A"), "A over-exited into a long by its own orders");
+            Assert.Equal(0, w.Pos("B"), "B closes what it held and stops at flat");
+            Assert.Equal(0, w.Broker.Orders("B").Count(o => o.IsWorking));
+            w.Tick(4000);
+            Assert.Equal(1, w.Alerts.Alerts.Count(x => x.Kind == AlertKind.Mismatch && x.Account == "B"), "told that B is not following A's accidental long");
+        }
+        [Test] public void StackedExits_FollowerWithOwnPosition_KeepsOwnPart()
+        {
+            var w = new World("A", "B").Config(Cfg.G("g1", "A", "B")).ArmAll();
+            w.Manual("B", Side.Sell, 1);                           // B short 1 of its own
+            w.Sell("A", 2);                                        // + copied -2 → B net -3
+            w.Manual("A", Side.Buy, 2, OrdType.Limit, lim: 97);
+            w.Manual("A", Side.Buy, 2, OrdType.Limit, lim: 97);
+            w.Manual("A", Side.Buy, 2, OrdType.Limit, lim: 97);
+            w.Broker.SetPrice("ES", 97);
+            Assert.Equal(-1, w.Pos("B"), "only the copied 2 are closed; never flips");
+            Assert.Equal(0, w.Broker.Orders("B").Count(o => o.IsWorking));
+        }
+        [Test] public void MixedOwnAndCopied_ExitNeverAddsExposure()
+        {
+            var w = new World("A", "B").Config(Cfg.G("g1", "A", "B")).ArmAll();
+            w.Manual("B", Side.Buy, 3);                            // B holds 3 of its own
+            w.Sell("A", 2);                                        // copy sells 2 against it: B net long 1
+            w.Buy("A", 2);                                         // undoing the copy would ADD to B's long
+            Assert.Equal(1, w.Pos("B"), "exit skipped: a copied exit never increases exposure");
+            w.Tick(4000);
+            Assert.Equal(1, w.Alerts.Alerts.Count(x => x.Kind == AlertKind.Mismatch && x.Account == "B"));
+        }
+        [Test] public void FollowerClosedByHand_ItsCopiedStopCancelled()
+        {
+            var w = new World("A", "B").Config(Cfg.G("g1", "A", "B")).ArmAll();
+            w.Buy("A"); w.Manual("A", Side.Sell, 1, OrdType.StopMarket, stp: 95);
+            w.Sell("B");                                           // trader closes B by hand (not Flatten)
+            Assert.Equal(0, w.Broker.Orders("B").Count(o => o.IsWorking), "B's stop must not stay to open a short");
+        }
+        [Test] public void WorkingEntries_CountTowardMaxQty_OcoLegsCountOnce()
+        {
+            var g = Cfg.G("g1", "A", "B"); g.Followers[0].Multiplier = 2;
+            var w = new World("A", "B").Config(g).ArmAll();
+            w.Manual("A", Side.Buy, 3, OrdType.Limit, lim: 97);     // B: working buy 6
+            w.Buy("A", 3);                                           // B would reach 12 if both fill
+            Assert.Equal(0, w.Pos("B"), "second entry refused while the first could still fill");
+            Assert.Equal(1, w.Alerts.Alerts.Count(x => x.Kind == AlertKind.Refused));
+            var w2 = new World("A", "B").Config(Cfg.G("g1", "A", "B")).ArmAll();
+            w2.Manual("A", Side.Buy, 5, OrdType.Limit, lim: 95, oco: "X");
+            w2.Manual("A", Side.Buy, 5, OrdType.StopMarket, stp: 105, oco: "X");
+            Assert.Equal(2, w2.Working("B"), "OCO legs are alternatives: both copied");
+        }
+        [Test] public void OppositeWorkingEntry_NotCountedAsSafety()
+        {
+            var g = Cfg.G("g1", "A", "B"); g.Followers[0].Multiplier = 2;
+            var w = new World("A", "B").Config(g).ArmAll();
+            w.Manual("A", Side.Sell, 2, OrdType.Limit, lim: 102);   // B: working sell 4 — may never fill
+            w.Buy("A", 3); Assert.Equal(6, w.Pos("B"));
+            w.Buy("A", 3);                                           // 12 if the sell never fills
+            Assert.Equal(6, w.Pos("B"), "refused: the opposite order is not a guarantee");
+        }
+        [Test] public void Refused_ThenLeaderFlattenedAlone_FollowerStillChecked()
+        {
+            var g = Cfg.G("g1", "A", "B"); g.Followers[0].Multiplier = 2;
+            var w = new World("A", "B").Config(g).ArmAll();
+            w.Buy("A", 3); w.Buy("A", 3);                            // second add refused for B (12 > 10)
+            w.Engine.Execute(new Command { Id = "f1", Kind = CommandKind.Flatten, Account = "A", CreatedMs = w.Clock.NowMs });
+            Assert.Equal(6, w.Pos("B"), "Flatten on A closes A only");
+            w.Tick(4000);
+            Assert.False(w.Engine.IsArmed("g1", "B"), "B holds 6 while A is flat: mismatch still applies");
+            Assert.Equal(1, w.Alerts.Alerts.Count(x => x.Kind == AlertKind.Mismatch && x.Account == "B"));
+        }
         [Test] public void ChainLoop_AtoB_BtoA()
         {
             var w = new World("A", "B").Config(Cfg.G("g1", "A", "B"), Cfg.G("g2", "B", "A")).ArmAll();

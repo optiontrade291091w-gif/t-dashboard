@@ -17,6 +17,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         readonly List<LogEntry> log = new List<LogEntry>();
         readonly List<FollowerAction> shadowLog = new List<FollowerAction>();
         readonly Dictionary<string, OrderInfo> orderCache = new Dictionary<string, OrderInfo>(StringComparer.Ordinal);
+        /// <summary>Only the orders still working: the safety checks scan this, not every order ever seen.</summary>
+        readonly Dictionary<string, OrderInfo> workingOrders = new Dictionary<string, OrderInfo>(StringComparer.Ordinal);
         readonly HashSet<string> armed = new HashSet<string>(StringComparer.Ordinal);
         readonly HashSet<string> pendingJoin = new HashSet<string>(StringComparer.Ordinal);
         readonly HashSet<string> alertKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -39,6 +41,15 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             broker.OrderUpdated += OnOrderUpdated;
             broker.Executed += OnExecuted;
             broker.ConnectionChanged += OnConnectionChanged;
+            // Startup snapshot: know every order that already exists (working stops included) without
+            // treating any of it as new. Replayed events for these then arrive with a "previous".
+            foreach (var acct in broker.Accounts.ToList())
+                foreach (var o in broker.Orders(acct))
+                {
+                    orderCache[o.Id] = o.Clone();
+                    if (o.IsWorking) workingOrders[o.Id] = orderCache[o.Id];
+                    instrumentsSeen.Add(o.Instrument);
+                }
         }
 
         // ---------------- config & arming ----------------
@@ -84,6 +95,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             if (ledger.OwnInstruments(g.Leader).Any(i => ledger.Copied(follower, g.Id, i) != ledger.Own(g.Leader, i) * (m == null ? 1 : m.Multiplier)))
                 pendingJoin.Add(k);
             Note("armed", follower, "group " + g.Id + (pendingJoin.Contains(k) ? " (joins next trade)" : ""));
+            // Armed in line mid-trade: bring over the leader's working stops/targets now.
+            if (!pendingJoin.Contains(k) && g.Mode == Mode.Live)
+                foreach (var i in ledger.OwnInstruments(g.Leader).ToList()) SyncProtection(g, follower, i, replaceDead: true);
             return null;
         }
 
@@ -118,11 +132,36 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
 
         // ---------------- broker events ----------------
 
+        // Broker events nest (a Submit can report fills before it returns). State is saved once,
+        // when the outermost event finishes, not on every nested fill.
+        int eventDepth;
+        bool stateDirty;
+
         void OnOrderUpdated(OrderInfo o)
+        {
+            eventDepth++;
+            try { HandleOrderUpdated(o); }
+            finally { EndEvent(); }
+        }
+
+        void OnExecuted(Execution e)
+        {
+            eventDepth++;
+            try { HandleExecuted(e); }
+            finally { EndEvent(); }
+        }
+
+        void EndEvent()
+        {
+            if (--eventDepth == 0 && stateDirty) SaveState();
+        }
+
+        void HandleOrderUpdated(OrderInfo o)
         {
             OrderInfo prev;
             orderCache.TryGetValue(o.Id, out prev);
             orderCache[o.Id] = o.Clone();
+            if (o.IsWorking) workingOrders[o.Id] = orderCache[o.Id]; else workingOrders.Remove(o.Id);
 
             string gid, lid;
             if (ChainGuard.TryParse(o.Name, out gid, out lid) || map.IsCopierOrder(o.Id))
@@ -136,13 +175,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             foreach (var g in Config.Groups.Where(x => x.Enabled && x.Mode != Mode.Off && Acct.Same(x.Leader, o.Account)))
             {
                 if (!broker.IsConnected(g.Leader)) continue;
-                if (IsBeingFlattened(g.Leader)) { Note("not-copied", g.Leader, "leader is being flattened from the dashboard: " + o.Id); continue; }
-                var plan = planner.OnLeaderOrder(g, o, prev, ledger, map, f => IsActive(g, f));
+                var plan = planner.OnLeaderOrder(g, o, prev, ledger, map, f => IsActive(g, f), (f, i, oco) => PendingOpening(g, f, i, oco));
+                if (IsBeingFlattened(g.Leader) && plan.Actions.RemoveAll(x => x.Kind == ActionKind.Submit) > 0)
+                    Note("not-copied", g.Leader, "leader is being flattened from the dashboard: " + o.Id); // its cancels still mirror
                 Execute(g, plan);
             }
         }
 
-        void OnExecuted(Execution e)
+        void HandleExecuted(Execution e)
         {
             string group = GroupOfOrder(e.OrderId);
             ledger.ApplyFill(e, group);
@@ -226,6 +266,22 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             if (changed) SaveState();
         }
 
+        /// <summary>{buy qty, sell qty (negative)} a follower's working copied entries in this group could still add.
+        /// Orders sharing an OCO are alternatives (largest per side counts once); the given leader OCO's group is left out.</summary>
+        int[] PendingOpening(GroupConfig g, string follower, string instrument, string leaderOco)
+        {
+            string skipOco = string.IsNullOrEmpty(leaderOco) ? null : map.FreshOco(follower, g.Id, leaderOco);
+            string tag = ChainGuard.Tag(g.Id, "");
+            var groups = workingOrders.Values
+                .Where(o => Acct.Same(o.Account, follower) && o.Instrument == instrument && o.Name != null && o.Name.StartsWith(tag, StringComparison.Ordinal)
+                            && (skipOco == null || o.Oco != skipOco))
+                .Where(o => { var l = map.ByFollowerOrder(o.Id); return l != null && !l.Reducing; })
+                .GroupBy(o => string.IsNullOrEmpty(o.Oco) ? "id:" + o.Id : "oco:" + o.Oco).ToList();
+            int buys = groups.Sum(grp => grp.Where(o => o.Side == Side.Buy).Select(o => o.Qty - o.Filled).DefaultIfEmpty(0).Max());
+            int sells = groups.Sum(grp => grp.Where(o => o.Side == Side.Sell).Select(o => o.Qty - o.Filled).DefaultIfEmpty(0).Max());
+            return new[] { buys, -sells };
+        }
+
         string InstrumentOf(string groupId, string leaderOrderId)
         {
             OrderInfo o;
@@ -250,6 +306,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             {
                 data = store.Load();
                 ParseState(data);
+                foreach (var i in ledger.Instruments()) instrumentsSeen.Add(i); // checks must cover positions held before the restart
             }
             catch (FormatException ex)
             {
@@ -263,6 +320,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         void SaveState()
         {
             if (stateUnreadable) return; // never overwrite evidence of a corrupt file
+            if (eventDepth > 0) { stateDirty = true; return; }
+            stateDirty = false;
             store.Save(StateHeader + "\n" + ledger.Serialize() + MapMarker + "\n" + map.Serialize());
         }
 

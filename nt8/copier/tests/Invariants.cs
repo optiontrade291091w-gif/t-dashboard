@@ -27,13 +27,21 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
                         if (settled && active && own == 0)
                         {
                             if (copied != 0) Fail("2", m.Account + " still holds copied " + copied + " " + i + " while leader " + g.Leader + " is flat");
-                            var ghost = b.Orders(m.Account).FirstOrDefault(o => o.IsWorking && o.Instrument == i && o.Name != null && o.Name.StartsWith(ChainGuard.Tag(g.Id, ""), StringComparison.Ordinal));
-                            if (ghost != null) Fail("2", m.Account + " has working copier order " + ghost.Id + " while leader " + g.Leader + " is flat");
+                            // a copy of a leader order that is no longer working is a ghost; so is an exit on a flat follower
+                            foreach (var o in b.Orders(m.Account).Where(o => o.IsWorking && o.Instrument == i && o.Name != null && o.Name.StartsWith(ChainGuard.Tag(g.Id, ""), StringComparison.Ordinal)))
+                            {
+                                string gid, lid; ChainGuard.TryParse(o.Name, out gid, out lid);
+                                var lo = b.Order(lid);
+                                var link = e.Map.ByFollowerOrder(o.Id);
+                                if (lo == null || !lo.IsWorking) Fail("2", m.Account + " has working copier order " + o.Id + " but leader order " + lid + " is not working");
+                                if (link != null && link.Reducing && b.Position(m.Account, i) == 0) Fail("2", m.Account + " is flat but keeps exit " + o.Id + " working");
+                            }
                         }
                         // 3. follower holding a copy while the leader has a stop → follower has a stop, or a NoStop alert was sent
                         if (settled && active && copied != 0 && b.Position(m.Account, i) != 0)
                         {
-                            bool leaderStop = b.Orders(g.Leader).Any(o => o.IsWorking && o.IsStop && o.Instrument == i && !ChainGuard.IsCopierName(o.Name));
+                            bool leaderStop = own != 0 && b.Orders(g.Leader).Any(o => o.IsWorking && o.IsStop && o.Instrument == i && !ChainGuard.IsCopierName(o.Name)
+                                && (o.Side == Side.Buy ? 1 : -1) != Math.Sign(own));
                             bool hasStop = b.Orders(m.Account).Any(o => o.IsWorking && o.IsStop && o.Instrument == i && o.Name != null && o.Name.StartsWith(ChainGuard.Tag(g.Id, ""), StringComparison.Ordinal));
                             bool told = w.Alerts.Alerts.Any(a => a.Kind == AlertKind.NoStop && Acct.Same(a.Account, m.Account));
                             if (leaderStop && !hasStop && !told) Fail("3", m.Account + " holds " + copied + " " + i + " with no stop and no NoStop alert");
@@ -48,7 +56,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
                 if (lo != null && ChainGuard.IsCopierName(lo.Name)) Fail("4", "copier order " + lo.Id + " was copied again (chaining)");
             }
             // 5. every money-at-risk alert is also in the log
-            foreach (var a in w.Alerts.Alerts.Where(x => x.Urgent && x.Account != null))
+            foreach (var a in w.Alerts.Alerts.Skip(w.AlertsBeforeEngine).Where(x => x.Urgent && x.Account != null))
                 if (!e.Log.Any(l => Acct.Same(l.Account, a.Account))) Fail("5", "urgent " + a.Kind + " for " + a.Account + " has no log entry");
         }
 

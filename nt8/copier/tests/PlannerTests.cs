@@ -147,7 +147,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Tests
             var prev = O("L1", Side.Buy, 1, OrdType.Limit);
             var cur = O("L1", Side.Buy, 1, OrdType.Limit, OrdState.Filled);
             Assert.Equal(0, P(Cfg.G("g1", "A", "B"), cur, prev: prev).Actions.Count);
-            Assert.Equal(1, P(Cfg.G("g1", "A", "B"), cur).Actions.Count, "first sighting already filled (market) is copied");
+            Assert.Equal(0, P(Cfg.G("g1", "A", "B"), cur).Actions.Count, "first sighting already filled = history (NT8 startup replay): never copied");
         }
         [Test] public void ProtectionSizer_Table()
         {

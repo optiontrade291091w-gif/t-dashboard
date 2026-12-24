@@ -56,6 +56,13 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             foreach (var k in copied.Keys.Where(k => { var p = k.Split('\u0001'); return p.Length == 3 && p[0] == a && p[2] == instrument; }).ToList()) copied.Remove(k);
         }
 
+        /// <summary>Every instrument with a non-zero own or copied position on any account.</summary>
+        public IEnumerable<string> Instruments()
+        {
+            return own.Where(x => x.Value != 0).Select(x => x.Key.Split('\u0001')[1])
+                .Concat(copied.Where(x => x.Value != 0).Select(x => x.Key.Split('\u0001')[2])).Distinct().ToList();
+        }
+
         public string Serialize()
         {
             var b = new System.Text.StringBuilder();

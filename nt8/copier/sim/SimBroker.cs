@@ -12,6 +12,10 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
         readonly SimClock clock;
         readonly Dictionary<string, bool> connected = new Dictionary<string, bool>(Acct.Cmp);
         readonly List<OrderInfo> orders = new List<OrderInfo>();
+        readonly Dictionary<string, OrderInfo> byId = new Dictionary<string, OrderInfo>(StringComparer.Ordinal);
+        readonly Dictionary<string, List<OrderInfo>> byAccount = new Dictionary<string, List<OrderInfo>>(Acct.Cmp);
+        List<OrderInfo> Of(string account) { List<OrderInfo> l; if (!byAccount.TryGetValue(account ?? "", out l)) { l = new List<OrderInfo>(); byAccount[account ?? ""] = l; } return l; }
+        OrderInfo Find(string id) { OrderInfo o; return id != null && byId.TryGetValue(id, out o) ? o : null; }
         readonly Dictionary<string, int> positions = new Dictionary<string, int>(StringComparer.Ordinal);
         readonly Dictionary<string, double> prices = new Dictionary<string, double>(StringComparer.Ordinal);
         readonly Dictionary<string, string> rejectNext = new Dictionary<string, string>(Acct.Cmp);
@@ -39,8 +43,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
 
         static string PK(string a, string i) { return a.ToUpperInvariant() + "\u0001" + i; }
         public int Position(string account, string instrument) { int p; return positions.TryGetValue(PK(account, instrument), out p) ? p : 0; }
-        public IEnumerable<OrderInfo> Orders(string account) { return orders.Where(o => Acct.Same(o.Account, account)).Select(o => o.Clone()).ToList(); }
-        public OrderInfo Order(string id) { var o = orders.FirstOrDefault(x => x.Id == id); return o == null ? null : o.Clone(); }
+        public IEnumerable<OrderInfo> Orders(string account) { return Of(account).Select(o => o.Clone()).ToList(); }
+        public OrderInfo Order(string id) { var o = Find(id); return o == null ? null : o.Clone(); }
         public double Price(string instrument) { double p; return prices.TryGetValue(instrument, out p) ? p : 100; }
 
         // ---- event delivery: queued while the account is disconnected ----
@@ -62,7 +66,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
                 Id = r.Account + "-" + (++nextId), Account = r.Account, Instrument = r.Instrument, Name = r.Name, Oco = r.Oco,
                 Side = r.Side, Type = r.Type, Qty = r.Qty, LimitPrice = r.LimitPrice, StopPrice = r.StopPrice, State = OrdState.Submitted
             };
-            orders.Add(o);
+            orders.Add(o); byId[o.Id] = o; Of(o.Account).Add(o);
             string reason = null, rj;
             if (!IsConnected(r.Account)) reason = "disconnected";
             else if (rejectNext.TryGetValue(r.Account, out rj)) { reason = rj; rejectNext.Remove(r.Account); }
@@ -107,7 +111,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
             RaiseUpdate(o);
             RaiseExec(new Execution { Account = o.Account, OrderId = o.Id, Instrument = o.Instrument, Side = o.Side, Qty = qty, Price = price, TimeMs = clock.NowMs });
             if (o.State == OrdState.Filled && !string.IsNullOrEmpty(o.Oco))
-                foreach (var s in orders.Where(x => x != o && x.IsWorking && x.Oco == o.Oco && Acct.Same(x.Account, o.Account)).ToList())
+                foreach (var s in Of(o.Account).Where(x => x != o && x.IsWorking && x.Oco == o.Oco).ToList())
                 { s.State = OrdState.Cancelled; RaiseUpdate(s); }
         }
 
@@ -135,19 +139,19 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
 
         public void PartialFill(string orderId, int qty)
         {
-            var o = orders.First(x => x.Id == orderId);
+            var o = Find(orderId);
             Fill(o, Math.Min(qty, o.Qty - o.Filled), o.Type == OrdType.Limit ? o.LimitPrice : Price(o.Instrument));
         }
 
         /// <summary>Fill the remainder of a working market order (for AutoFillMarket = false scenarios).</summary>
-        public void FillNow(string orderId) { var o = orders.First(x => x.Id == orderId); Fill(o, o.Qty - o.Filled, Price(o.Instrument)); }
+        public void FillNow(string orderId) { var o = Find(orderId); Fill(o, o.Qty - o.Filled, Price(o.Instrument)); }
 
         public void RejectNext(string account, string reason) { rejectNext[account] = reason; }
 
         public void Change(string orderId, int qty, double limit, double stop)
         {
             ChangeCount++;
-            var o = orders.FirstOrDefault(x => x.Id == orderId);
+            var o = Find(orderId);
             if (o == null || !o.IsWorking || !IsConnected(o.Account)) return;
             o.Qty = Math.Max(qty, o.Filled); o.LimitPrice = limit; o.StopPrice = stop;
             if (o.Filled >= o.Qty) { o.State = OrdState.Filled; RaiseUpdate(o); return; }
@@ -158,14 +162,14 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
         public void Cancel(string orderId)
         {
             CancelCount++;
-            var o = orders.FirstOrDefault(x => x.Id == orderId);
+            var o = Find(orderId);
             if (o == null || !o.IsWorking || !IsConnected(o.Account)) return;
             o.State = OrdState.Cancelled; RaiseUpdate(o);
         }
 
         public void Flatten(string account)
         {
-            foreach (var o in orders.Where(x => x.IsWorking && Acct.Same(x.Account, account)).ToList()) { o.State = OrdState.Cancelled; RaiseUpdate(o); }
+            foreach (var o in Of(account).Where(x => x.IsWorking).ToList()) { o.State = OrdState.Cancelled; RaiseUpdate(o); }
             foreach (var kv in positions.Where(p => p.Value != 0 && p.Key.StartsWith(account.ToUpperInvariant() + "\u0001", StringComparison.Ordinal)).ToList())
             {
                 string instr = kv.Key.Substring(kv.Key.IndexOf('\u0001') + 1);
@@ -183,6 +187,6 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier.Sim
         }
 
         /// <summary>Re-raise the latest state of every order on the account (NT8 does this on reconnect).</summary>
-        public void ReplayOrderEvents(string account) { foreach (var o in orders.Where(x => Acct.Same(x.Account, account)).ToList()) RaiseUpdate(o); }
+        public void ReplayOrderEvents(string account) { foreach (var o in Of(account).ToList()) RaiseUpdate(o); }
     }
 }
