@@ -139,6 +139,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             var g = Group(group);
             if (g == null) return;
             if (ledger.Copied(e.Account, group, e.Instrument) != 0) Participants(group, e.Instrument).Add(e.Account);
+            if (broker.Position(e.Account, e.Instrument) == 0) { CancelGhosts(e.Account, e.Instrument); return; }
             if (g.Mode == Mode.Live) SyncProtection(g, e.Account, e.Instrument);
         }
 
@@ -157,6 +158,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             {
                 int want = ProtectionSizer.ReducingQty(lo.Qty - lo.Filled, m.Multiplier, copied);
                 var link = map.ByLeader(g.Id, lo.Id).FirstOrDefault(l => Acct.Same(l.Follower, follower));
+                if (link != null && inFlight.Contains(link)) continue; // its own Submit is still running
                 if (link != null && link.Sent)
                 {
                     OrderInfo fo;
@@ -175,12 +177,26 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                 };
                 if (link == null) { link = new FollowerLink { GroupId = g.Id, LeaderOrderId = lo.Id, Follower = follower, Reducing = true }; map.Add(link); }
                 link.Reducing = true; link.FollowerOco = req.Oco;
-                string id = broker.Submit(req);
+                inFlight.Add(link);
+                string id;
+                try { id = broker.Submit(req); } finally { inFlight.Remove(link); }
                 map.SetFollowerOrder(link, id);
                 changed = true;
                 Note("protect", follower, lo.Side + " " + want + " " + lo.Type + " -> " + id);
             }
             if (changed) SaveState();
+        }
+
+        /// <summary>A flat follower must not keep copier exits/stops working: one could open a new position (spec §8 row 6).</summary>
+        void CancelGhosts(string follower, string instrument)
+        {
+            foreach (var o in orderCache.Values.Where(x => Acct.Same(x.Account, follower) && x.Instrument == instrument && x.IsWorking).ToList())
+            {
+                var l = map.ByFollowerOrder(o.Id);
+                if (l == null || !l.Reducing || inFlight.Contains(l)) continue;
+                broker.Cancel(o.Id);
+                Note("cancel-ghost", follower, o.Id);
+            }
         }
 
         // ---------------- periodic checks ----------------

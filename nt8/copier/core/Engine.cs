@@ -20,6 +20,8 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
         readonly HashSet<string> armed = new HashSet<string>(StringComparer.Ordinal);
         readonly HashSet<string> pendingJoin = new HashSet<string>(StringComparer.Ordinal);
         readonly HashSet<string> alertKeys = new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>Links whose Submit call has not returned yet (fills can arrive inside it).</summary>
+        readonly HashSet<FollowerLink> inFlight = new HashSet<FollowerLink>();
         OrderMap map = new OrderMap();
         PositionLedger ledger = new PositionLedger();
 
@@ -206,7 +208,9 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                         }
                         var link = new FollowerLink { GroupId = a.GroupId, LeaderOrderId = a.LeaderOrderId, Follower = a.Follower, FollowerOco = a.Request.Oco, Reducing = a.Reducing };
                         map.Add(link); // before Submit: the broker may report fills synchronously
-                        string id = broker.Submit(a.Request);
+                        inFlight.Add(link);
+                        string id;
+                        try { id = broker.Submit(a.Request); } finally { inFlight.Remove(link); }
                         map.SetFollowerOrder(link, id);
                         changed = true;
                         Note("submit", a.Follower, a.ToString() + " -> " + id);
