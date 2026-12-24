@@ -131,6 +131,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             foreach (var g in Config.Groups.Where(x => x.Enabled && x.Mode != Mode.Off && Acct.Same(x.Leader, o.Account)))
             {
                 if (!broker.IsConnected(g.Leader)) continue;
+                if (IsBeingFlattened(g.Leader)) { Note("not-copied", g.Leader, "leader is being flattened from the dashboard: " + o.Id); continue; }
                 var plan = planner.OnLeaderOrder(g, o, prev, ledger, map, f => IsActive(g, f));
                 Execute(g, plan);
             }
