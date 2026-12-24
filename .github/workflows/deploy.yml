@@ -107,11 +107,17 @@ jobs:
         if: needs.gate.outputs.supabase == 'true'
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        # Pinned: supabase CLI 3.x started refusing to deploy without a typed
+        # confirmation ("This run can't ask because stdout is not a terminal.
+        # Nothing was changed."), which failed every deploy from 2026-10-30 on
+        # while Cloudflare kept deploying. --yes answers it; the pin stops an
+        # unannounced CLI release from breaking this step the same way again.
         run: |
           for fn in batch-update sync-accounts keep-warm; do
-            npx supabase functions deploy "$fn" \
+            npx --yes supabase@3.1.0 functions deploy "$fn" \
               --no-verify-jwt \
-              --project-ref gvbtnsktudmgmpamkhnl
+              --project-ref gvbtnsktudmgmpamkhnl \
+              --yes
           done
 
       - name: Summary
