@@ -160,6 +160,7 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
             bool changed = false;
             foreach (var r in plan.Refusals)
             {
+                RecordRefusalForTrade(r, InstrumentOf(r.GroupId, r.LeaderOrderId));
                 if (!map.Seen(r.GroupId, r.LeaderOrderId, r.Follower))
                     map.Add(new FollowerLink { GroupId = r.GroupId, LeaderOrderId = r.LeaderOrderId, Follower = r.Follower });
                 changed = true;
@@ -183,6 +184,21 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                 switch (a.Kind)
                 {
                     case ActionKind.Submit:
+                        if (a.Reducing)
+                        {
+                            // Never let an exit open a position: cap by what the follower really holds.
+                            int actual = broker.Position(a.Follower, a.Request.Instrument);
+                            int dir = a.Request.Side == Side.Sell ? 1 : -1; // a sell reduces a long
+                            int holding = Math.Sign(actual) == dir ? Math.Abs(actual) : 0;
+                            if (holding == 0)
+                            {
+                                map.Add(new FollowerLink { GroupId = a.GroupId, LeaderOrderId = a.LeaderOrderId, Follower = a.Follower, Reducing = true });
+                                changed = true;
+                                Note("refused", a.Follower, "exit skipped: follower already flat");
+                                continue;
+                            }
+                            if (a.Request.Qty > holding) a.Request.Qty = holding;
+                        }
                         var link = new FollowerLink { GroupId = a.GroupId, LeaderOrderId = a.LeaderOrderId, Follower = a.Follower, FollowerOco = a.Request.Oco, Reducing = a.Reducing };
                         map.Add(link); // before Submit: the broker may report fills synchronously
                         string id = broker.Submit(a.Request);
@@ -199,6 +215,12 @@ namespace NinjaTrader.NinjaScript.AddOns.Copier
                 }
             }
             if (changed) SaveState();
+        }
+
+        string InstrumentOf(string groupId, string leaderOrderId)
+        {
+            OrderInfo o;
+            return leaderOrderId != null && orderCache.TryGetValue(leaderOrderId, out o) ? o.Instrument : null;
         }
 
         bool IsWorkingAtBroker(string orderId)
